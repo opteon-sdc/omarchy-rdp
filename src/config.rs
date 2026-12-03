@@ -34,6 +34,12 @@ pub struct Config {
     /// it. Only useful if the client-side cursor misbehaves: it adds a full
     /// network round-trip of lag to every mouse movement.
     pub overlay_cursor: bool,
+    /// Send large screen changes as H.264 to clients that support it (much
+    /// less bandwidth). Small changes, and everything once the screen is
+    /// still, are sent losslessly either way.
+    pub h264: bool,
+    /// H.264 target bitrate in kbit/s.
+    pub h264_bitrate: u32,
     pub keyboard: KeyboardConfig,
 }
 
@@ -54,6 +60,8 @@ impl Default for Config {
             output: String::new(),
             fps: 30,
             overlay_cursor: false,
+            h264: true,
+            h264_bitrate: 8000,
             keyboard: KeyboardConfig::default(),
         }
     }

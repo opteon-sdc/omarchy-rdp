@@ -4,6 +4,7 @@ mod config;
 mod cursor;
 mod display;
 mod gfx;
+mod h264;
 mod net;
 mod input;
 mod scale;
@@ -141,7 +142,7 @@ fn serve() -> Result<()> {
         .with_context(|| format!("invalid bind_address {:?}", cfg.bind_address))?;
     let addr = SocketAddr::new(ip, cfg.port);
 
-    let gfx = gfx::Gfx::default();
+    let gfx = gfx::Gfx::new(gfx::GfxConfig { h264: cfg.h264, bitrate_kbps: cfg.h264_bitrate, fps: cfg.fps });
     let wl = wayland::start(&cfg.output, cfg.fps, cfg.overlay_cursor, gfx.clone())?;
     let input = input::Input::new(&wl, &cfg.keyboard)?;
     let (w, h) = wl.view.lock().unwrap().output;

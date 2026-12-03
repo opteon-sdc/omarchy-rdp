@@ -32,7 +32,7 @@ use wayland_protocols::ext::image_capture_source::v1::client::{
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 
 use crate::cursor::Cursor;
-use crate::gfx::{Gfx, GfxStream, Sent};
+use crate::gfx::{Gfx, GfxStream, Refine, Sent};
 use crate::scale::Scaler;
 use crate::view::View;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
@@ -454,7 +454,14 @@ struct Sink {
     last: Option<Bytes>,
     /// Graphics pipeline state, once the client has opened one.
     gfx: Option<GfxStream>,
+    /// When the client attached.
+    since: Instant,
 }
+
+/// How long a new client gets to open the graphics pipeline before it is
+/// served through the legacy path. Saves sending the first full frame twice
+/// (that's megabytes) to clients that use the pipeline.
+const PIPELINE_GRACE: Duration = Duration::from_millis(1500);
 
 impl Capture {
     fn run(&mut self) -> Result<()> {
@@ -481,7 +488,7 @@ impl Capture {
                         if let Some(u) = initial {
                             let _ = tx.blocking_send(u);
                         }
-                        sink = Some(Sink { tx, announced: None, idle: false, last: None, gfx: None });
+                        sink = Some(Sink { tx, announced: None, idle: false, last: None, gfx: None, since: Instant::now() });
                         next_capture = Instant::now();
                     }
                     Err(std_mpsc::TryRecvError::Empty) => break,
@@ -634,6 +641,12 @@ impl Capture {
         }
 
         if sink.last.as_deref() == Some(data.as_slice()) {
+            // Still screen: first finish sending losslessly what went out as
+            // H.264, a batch per tick, before sleeping until the next change.
+            if self.gfx.refine(&mut sink.gfx)? == Refine::Pending {
+                sink.idle = false;
+                return Ok(());
+            }
             if !sink.idle {
                 tracing::trace!("screen static, waiting for damage");
             }
@@ -660,6 +673,11 @@ impl Capture {
             Sent::Done => return Ok(()),
             // Client still decoding earlier frames: retry with the next snapshot.
             Sent::Busy => {
+                sink.last = None;
+                return Ok(());
+            }
+            // Give the client a moment to open the pipeline first.
+            Sent::NoPipeline if sink.since.elapsed() < PIPELINE_GRACE => {
                 sink.last = None;
                 return Ok(());
             }
