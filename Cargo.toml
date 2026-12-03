@@ -10,7 +10,14 @@ anyhow = "1.0.105"
 async-trait = "0.1.92"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
-ironrdp-server = { version = "0.13", features = ["helper", "egfx"] }
+ironrdp-displaycontrol = "0.8"
+ironrdp-dvc = "0.8"
+ironrdp-egfx = "0.3"
+ironrdp-graphics = "0.9"
+ironrdp-pdu = "0.9"
+ironrdp-server = { version = "0.13", features = ["helper", "egfx", "nscodec"] }
+ironrdp-svc = "0.8"
+libc = "0.2.191"
 memmap2 = "0.9.12"
 rcgen = "0.14.10"
 rpassword = "7.5.5"
@@ -23,6 +30,7 @@ toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 xkbcommon = "0.9.0"

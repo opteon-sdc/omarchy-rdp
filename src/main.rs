@@ -1,16 +1,25 @@
 //! omarchy-rdp: an RDP server for Omarchy (Hyprland), built on IronRDP.
 
 mod config;
+mod cursor;
 mod display;
+mod gfx;
+mod net;
 mod input;
+mod scale;
 mod tls;
+mod view;
 mod wayland;
 
 use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
+use ironrdp_pdu::rdp::capability_sets::{
+    BitmapCodecs, Codec, CodecProperty, NsCodec, server_codecs_capabilities,
+};
 use ironrdp_server::{Credentials, RdpServer};
+use tokio::net::TcpSocket;
 
 use crate::config::{Config, StoredCredentials};
 
@@ -45,7 +54,16 @@ fn main() -> Result<()> {
         )
         .init();
 
-    match Cli::parse().command.unwrap_or(Cmd::Serve) {
+    let command = Cli::parse().command.unwrap_or(Cmd::Serve);
+    if !matches!(command, Cmd::Serve) {
+        // CLI commands: exit quietly when piped into `head`/`grep -q` instead of
+        // panicking on EPIPE. (Not for the server: there SIGPIPE must stay
+        // ignored so a vanished client can't kill the process.)
+        // SAFETY: called before any threads are spawned.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    }
+
+    match command {
         Cmd::Serve => serve(),
         Cmd::SetPassword { user } => set_password(user),
         Cmd::Outputs => {
@@ -92,6 +110,25 @@ fn info() -> Result<()> {
     Ok(())
 }
 
+/// Codecs offered to clients for plain (non-EGFX) screen updates.
+///
+/// IronRDP's defaults are RemoteFX only. Microsoft's macOS client (Windows App)
+/// advertises NSCodec and nothing else, so without it the session falls back
+/// to raw, uncompressed pixels: huge bandwidth, and that client then leaves
+/// regions of the screen stale.
+fn bitmap_codecs() -> Result<BitmapCodecs> {
+    let mut codecs = server_codecs_capabilities(&[]).map_err(anyhow::Error::msg)?;
+    codecs.0.push(Codec {
+        id: 0,
+        property: CodecProperty::NsCodec(NsCodec {
+            is_dynamic_fidelity_allowed: true,
+            is_subsampling_allowed: true,
+            color_loss_level: 3,
+        }),
+    });
+    Ok(codecs)
+}
+
 fn serve() -> Result<()> {
     let cfg = Config::load()?;
     let creds = StoredCredentials::load()?
@@ -104,10 +141,11 @@ fn serve() -> Result<()> {
         .with_context(|| format!("invalid bind_address {:?}", cfg.bind_address))?;
     let addr = SocketAddr::new(ip, cfg.port);
 
-    let wl = wayland::start(&cfg.output, cfg.fps, cfg.overlay_cursor)?;
+    let gfx = gfx::Gfx::default();
+    let wl = wayland::start(&cfg.output, cfg.fps, cfg.overlay_cursor, gfx.clone())?;
     let input = input::Input::new(&wl, &cfg.keyboard)?;
-    let (w, h) = *wl.size.lock().unwrap();
-    let display = display::Display { size: wl.size.clone(), commands: wl.commands.clone(), input: input.clone() };
+    let (w, h) = wl.view.lock().unwrap().output;
+    let display = display::Display { view: wl.view.clone(), commands: wl.commands.clone(), input: input.clone() };
 
     tracing::info!("sharing output {} ({w}x{h})", wl.output_name);
     tracing::info!("listening on {addr} (NLA required, user {:?})", creds.username);
@@ -118,6 +156,8 @@ fn serve() -> Result<()> {
         .with_hybrid(identity.acceptor, identity.pub_key)
         .with_input_handler(input)
         .with_display_handler(display)
+        .with_bitmap_codecs(bitmap_codecs()?)
+        .with_gfx_factory(Some(Box::new(gfx)))
         .build();
     server.set_credentials(Some(Credentials {
         username: creds.username,
@@ -127,11 +167,28 @@ fn serve() -> Result<()> {
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
-        tokio::select! {
-            r = server.run() => r,
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("shutting down");
-                Ok(())
+        // Our own accept loop (instead of RdpServer::run) so each socket can be
+        // tuned for low latency before IronRDP takes it over.
+        let socket = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr).with_context(|| format!("binding {addr}"))?;
+        let listener = socket.listen(8)?;
+
+        loop {
+            let (stream, peer) = tokio::select! {
+                r = listener.accept() => r?,
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("shutting down");
+                    return Ok(());
+                }
+            };
+            if let Err(e) = net::tune_for_latency(&stream) {
+                tracing::warn!("could not tune socket for {peer}: {e:#}");
+            }
+            tracing::info!("connection from {peer}");
+            match server.run_connection(stream).await {
+                Ok(()) => tracing::info!("{peer} disconnected"),
+                Err(e) => tracing::warn!("{peer}: connection ended: {e:#}"),
             }
         }
     })

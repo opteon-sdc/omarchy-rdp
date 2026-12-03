@@ -14,6 +14,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1:
 use xkbcommon::xkb;
 
 use crate::config::KeyboardConfig;
+use crate::view::View;
 use crate::wayland::WaylandHandle;
 
 // Linux input event codes (linux/input-event-codes.h).
@@ -234,7 +235,7 @@ struct Inner {
     conn: Connection,
     pointer: ZwlrVirtualPointerV1,
     keyboard: Keyboard,
-    size: Arc<Mutex<(u16, u16)>>,
+    view: Arc<Mutex<View>>,
     buttons: HashSet<u32>,
     epoch: Instant,
 }
@@ -298,7 +299,7 @@ impl Input {
             conn: wl.conn.clone(),
             pointer: wl.pointer.clone(),
             keyboard,
-            size: Arc::clone(&wl.size),
+            view: Arc::clone(&wl.view),
             buttons: HashSet::new(),
             epoch: Instant::now(),
         }))))
@@ -335,9 +336,13 @@ impl RdpServerInputHandler for Input {
         let mut inner = self.0.lock().unwrap();
         match event {
             MouseEvent::Move { x, y } => {
-                let (w, h) = *inner.size.lock().unwrap();
+                // Desktop coordinates -> the (possibly scaled) output picture.
+                // The virtual pointer maps that extent onto the output itself.
+                let p = inner.view.lock().unwrap().placement();
+                let x = x.saturating_sub(p.x).min(p.w.saturating_sub(1));
+                let y = y.saturating_sub(p.y).min(p.h.saturating_sub(1));
                 let t = inner.now();
-                inner.pointer.motion_absolute(t, u32::from(x), u32::from(y), u32::from(w), u32::from(h));
+                inner.pointer.motion_absolute(t, u32::from(x), u32::from(y), u32::from(p.w), u32::from(p.h));
                 inner.pointer.frame();
             }
             MouseEvent::RelMove { x, y } => {

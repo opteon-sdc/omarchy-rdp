@@ -63,7 +63,7 @@ port = 3389
 bind_address = "0.0.0.0"   # use your Tailscale/WireGuard IP to restrict access
 output = ""                # monitor to share, e.g. "DP-2" (see: omarchy-rdp outputs)
 fps = 30
-overlay_cursor = true      # cursor is drawn into the stream
+overlay_cursor = false     # true = draw the real cursor into the video (shows its shape, but lags)
 
 [keyboard]                 # empty = use Hyprland's input:kb_layout / kb_variant / kb_options
 layout = ""
@@ -81,7 +81,9 @@ Files in the same directory:
 Working and tested locally:
 
 - NLA login (wrong passwords rejected), TLS.
-- Live screen streaming (RemoteFX, sending only changed regions), with output resolution changes.
+- Live screen streaming, sending only changed regions, with output resolution changes. Clients that support the graphics pipeline (EGFX: Microsoft's clients, FreeRDP) get framed, acknowledged updates encoded with ClearCodec (lossless). Other clients get the classic path. Codecs: RemoteFX (FreeRDP, Windows) and NSCodec (Microsoft Windows App on macOS, which supports nothing else for plain screen updates).
+- Latency stays bounded on slow links: the socket backlog is capped (`TCP_NOTSENT_LOWAT`, `TCP_NODELAY`) and a frame is only captured once the previous one has been sent. On a simulated 4 Mbit/s link, the queued backlog dropped from about 2.9 MB (≈6 s behind) to about 160 KB (≈0.3 s).
+- Clients with a smaller desktop than the shared monitor (for example the macOS Windows App, which always uses its window size) get the picture scaled down to fit, with black bars if the aspect ratio differs. Mouse positions are mapped back. Clients the same size or larger get it 1:1.
 - Mouse (absolute, relative, wheel, side buttons) and keyboard input.
 - Releasing all keys and buttons when a client disconnects.
 
@@ -90,7 +92,7 @@ Tested so far with FreeRDP and IronRDP clients on Linux, but not yet with the Mi
 Known limitations / roadmap:
 
 - **One monitor per session.** Pick it with `output`. Spanning all monitors is planned.
-- **Cursor** is drawn into the video, so it lags by one round-trip. Planned fix: send the cursor shape so the client renders it locally (`ext-image-copy-capture` cursor sessions).
+- **Cursor shape:** the client draws its own cursor, so it moves with no lag, but it is always the default arrow. Shape capture via `ext-image-copy-capture` is already implemented and switches on automatically. On Hyprland 0.56, though, the copied cursor images are blank, so the server detects this and falls back to the arrow. `overlay_cursor = true` shows the real shape inside the video instead, at the cost of one network round-trip of lag.
 - **Middle click and horizontal wheel** from Windows-style clients are not passed through yet. `ironrdp-server` 0.13 drops them; this needs a small upstream fix.
 - **H.264 / NVENC** through the graphics pipeline (EGFX), for lower bandwidth over the internet.
 - Clipboard (`ext-data-control`), audio (PipeWire → RDPSND), a settings app, and an Arch package.
@@ -106,7 +108,9 @@ Code map:
 
 - `src/wayland.rs`: compositor connection, screen capture, and the virtual input objects.
 - `src/input.rs`: maps RDP scancodes to evdev codes, plus the XKB keymap and modifier state.
-- `src/display.rs`: feeds captured frames to IronRDP.
+- `src/gfx.rs`: the graphics pipeline (EGFX) output.
+- `src/display.rs`: feeds captured frames to IronRDP, and tracks the client's desktop size.
+- `src/view.rs`, `src/scale.rs`: fitting the monitor into a smaller client desktop.
 - `src/tls.rs`, `src/config.rs`: certificate, config and credentials.
 
 ## License

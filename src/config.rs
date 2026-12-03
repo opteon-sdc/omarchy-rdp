@@ -30,7 +30,9 @@ pub struct Config {
     pub output: String,
     /// Maximum capture rate in frames per second.
     pub fps: u32,
-    /// Draw the cursor into the video stream (and hide the client's local cursor).
+    /// Draw the cursor into the video stream instead of letting the client draw
+    /// it. Only useful if the client-side cursor misbehaves: it adds a full
+    /// network round-trip of lag to every mouse movement.
     pub overlay_cursor: bool,
     pub keyboard: KeyboardConfig,
 }
@@ -51,7 +53,7 @@ impl Default for Config {
             bind_address: "0.0.0.0".into(),
             output: String::new(),
             fps: 30,
-            overlay_cursor: true,
+            overlay_cursor: false,
             keyboard: KeyboardConfig::default(),
         }
     }

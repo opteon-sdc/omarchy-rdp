@@ -15,7 +15,7 @@ sed "s|@BINDIR@|$BINDIR|g" systemd/omarchy-rdp.service > "$UNITDIR/omarchy-rdp.s
 systemctl --user daemon-reload
 
 echo "Installed $BINDIR/omarchy-rdp"
-if ! "$BINDIR/omarchy-rdp" info | grep -q '^User: *[^ (]'; then
+if [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-rdp/credentials.toml" ]; then
   echo
   echo "Next: set the login clients will use, then enable the service:"
   echo "  omarchy-rdp set-password"

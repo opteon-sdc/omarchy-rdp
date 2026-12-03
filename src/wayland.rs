@@ -23,7 +23,18 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::{self, WlShmPool};
+use wayland_client::protocol::wl_pointer::WlPointer;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
+use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+    ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+};
+use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
+
+use crate::cursor::Cursor;
+use crate::gfx::{Gfx, GfxStream, Sent};
+use crate::scale::Scaler;
+use crate::view::View;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::{self, ZwpVirtualKeyboardManagerV1},
     zwp_virtual_keyboard_v1::{self, ZwpVirtualKeyboardV1},
@@ -57,8 +68,8 @@ pub struct WaylandHandle {
     pub pointer: ZwlrVirtualPointerV1,
     pub keyboard: ZwpVirtualKeyboardV1,
     pub output_name: String,
-    /// Current size (in buffer pixels) of the shared output.
-    pub size: Arc<Mutex<(u16, u16)>>,
+    /// Output size and the connected client's desktop size.
+    pub view: Arc<Mutex<View>>,
     pub commands: std_mpsc::Sender<Command>,
 }
 
@@ -87,18 +98,40 @@ impl Output {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct BufferSpec {
-    format: wl_shm::Format,
-    width: u32,
-    height: u32,
-    stride: u32,
+pub(crate) struct BufferSpec {
+    pub format: wl_shm::Format,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
 }
 
-struct ShmBuffer {
-    spec: BufferSpec,
-    buffer: WlBuffer,
+pub(crate) struct ShmBuffer {
+    pub spec: BufferSpec,
+    pub buffer: WlBuffer,
     pool: WlShmPool,
-    map: MmapMut,
+    pub map: MmapMut,
+}
+
+/// Allocates a wl_shm buffer backed by a memfd that we can read directly.
+pub(crate) fn alloc_shm(shm: &WlShm, spec: BufferSpec, name: &str, qh: &QueueHandle<State>) -> Result<ShmBuffer> {
+    let size = spec.stride as usize * spec.height as usize;
+    let fd = rustix::fs::memfd_create(name, rustix::fs::MemfdFlags::CLOEXEC)?;
+    rustix::fs::ftruncate(&fd, size as u64)?;
+    let file = std::fs::File::from(fd);
+    // SAFETY: the memfd is shared only with the compositor; we read it after
+    // the compositor signals that a copy into it is complete.
+    let map = unsafe { MmapMut::map_mut(&file)? };
+    let pool = shm.create_pool(file.as_fd(), i32::try_from(size)?, qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        i32::try_from(spec.width)?,
+        i32::try_from(spec.height)?,
+        i32::try_from(spec.stride)?,
+        spec.format,
+        qh,
+        (),
+    );
+    Ok(ShmBuffer { spec, buffer, pool, map })
 }
 
 impl Drop for ShmBuffer {
@@ -123,16 +156,17 @@ struct Frame {
     status: FrameStatus,
 }
 
-struct State {
+pub(crate) struct State {
     outputs: Vec<Output>,
     shm: Option<WlShm>,
     buffer: Option<ShmBuffer>,
     frame: Option<Frame>,
+    pub(crate) cursor: Option<Cursor>,
 }
 
 impl State {
     fn new() -> Self {
-        Self { outputs: Vec::new(), shm: None, buffer: None, frame: None }
+        Self { outputs: Vec::new(), shm: None, buffer: None, frame: None, cursor: None }
     }
 
     /// Makes sure `self.buffer` matches `spec`, reallocating if needed.
@@ -142,24 +176,7 @@ impl State {
         }
         self.buffer = None;
         let shm = self.shm.as_ref().context("no wl_shm")?;
-        let size = spec.stride as usize * spec.height as usize;
-        let fd = rustix::fs::memfd_create("omarchy-rdp-frame", rustix::fs::MemfdFlags::CLOEXEC)?;
-        rustix::fs::ftruncate(&fd, size as u64)?;
-        let file = std::fs::File::from(fd);
-        // SAFETY: the memfd is private to us and the compositor; we only read it
-        // after the compositor signals `ready`.
-        let map = unsafe { MmapMut::map_mut(&file)? };
-        let pool = shm.create_pool(file.as_fd(), i32::try_from(size)?, qh, ());
-        let buffer = pool.create_buffer(
-            0,
-            spec.width as i32,
-            spec.height as i32,
-            spec.stride as i32,
-            spec.format,
-            qh,
-            (),
-        );
-        self.buffer = Some(ShmBuffer { spec, buffer, pool, map });
+        self.buffer = Some(alloc_shm(shm, spec, "omarchy-rdp-frame", qh)?);
         Ok(())
     }
 }
@@ -251,6 +268,10 @@ wayland_client::delegate_noop!(State: ignore WlShm);
 wayland_client::delegate_noop!(State: ignore WlShmPool);
 wayland_client::delegate_noop!(State: ignore WlBuffer);
 wayland_client::delegate_noop!(State: ignore WlSeat);
+wayland_client::delegate_noop!(State: ignore WlPointer);
+wayland_client::delegate_noop!(State: ExtOutputImageCaptureSourceManagerV1);
+wayland_client::delegate_noop!(State: ExtImageCaptureSourceV1);
+wayland_client::delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 wayland_client::delegate_noop!(State: ignore ZwlrScreencopyManagerV1);
 wayland_client::delegate_noop!(State: ignore ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(State: ignore ZwlrVirtualPointerV1);
@@ -313,7 +334,7 @@ pub fn list_outputs() -> Result<Vec<OutputInfo>> {
 }
 
 /// Connects to the compositor, creates the input devices and starts the capture thread.
-pub fn start(output: &str, fps: u32, overlay_cursor: bool) -> Result<WaylandHandle> {
+pub fn start(output: &str, fps: u32, overlay_cursor: bool, gfx: Gfx) -> Result<WaylandHandle> {
     let Session { conn, mut queue, mut state, globals } = connect()?;
     let qh = queue.handle();
 
@@ -329,7 +350,7 @@ pub fn start(output: &str, fps: u32, overlay_cursor: bool) -> Result<WaylandHand
     let output_wl = out.wl.clone();
     let output_name = out.name.clone();
     let (w, h) = out.pixel_size();
-    let size = Arc::new(Mutex::new((u16::try_from(w)?, u16::try_from(h)?)));
+    let view = Arc::new(Mutex::new(View::new((u16::try_from(w)?, u16::try_from(h)?))));
 
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).context("compositor lacks wl_shm")?;
     let seat: WlSeat = globals.bind(&qh, 1..=7, ()).context("compositor lacks wl_seat")?;
@@ -344,13 +365,30 @@ pub fn start(output: &str, fps: u32, overlay_cursor: bool) -> Result<WaylandHand
         .context("compositor lacks zwp_virtual_keyboard_manager_v1")?;
     state.shm = Some(shm);
 
+    // Client-side cursor: capture the cursor image so the client can draw it
+    // locally. Falls back to the client's default arrow if unsupported.
+    if !overlay_cursor {
+        let src_mgr: Result<ExtOutputImageCaptureSourceManagerV1, _> = globals.bind(&qh, 1..=1, ());
+        let cap_mgr: Result<ExtImageCopyCaptureManagerV1, _> = globals.bind(&qh, 1..=1, ());
+        match (src_mgr, cap_mgr) {
+            (Ok(src_mgr), Ok(cap_mgr)) => {
+                let source = src_mgr.create_source(&output_wl, &qh, ());
+                let wl_pointer = seat.get_pointer(&qh, ());
+                let cursor_session = cap_mgr.create_pointer_cursor_session(&source, &wl_pointer, &qh, ());
+                let session = cursor_session.get_capture_session(&qh, ());
+                state.cursor = Some(Cursor::new(cursor_session, session));
+            }
+            _ => tracing::warn!("compositor lacks ext-image-copy-capture; clients will show a default arrow cursor"),
+        }
+    }
+
     // Absolute pointer coordinates are mapped onto the shared output only.
     let pointer = vptr_mgr.create_virtual_pointer_with_output(Some(&seat), Some(&output_wl), &qh, ());
     let keyboard = vkbd_mgr.create_virtual_keyboard(&seat, &qh, ());
     queue.roundtrip(&mut state)?;
 
     let (cmd_tx, cmd_rx) = std_mpsc::channel();
-    let thread_size = Arc::clone(&size);
+    let thread_view = Arc::clone(&view);
     std::thread::Builder::new().name("wayland-capture".into()).spawn(move || {
         let mut capture = Capture {
             queue,
@@ -359,7 +397,9 @@ pub fn start(output: &str, fps: u32, overlay_cursor: bool) -> Result<WaylandHand
             output: output_wl,
             overlay_cursor,
             interval: Duration::from_millis(1000 / u64::from(fps.clamp(1, 120))),
-            size: thread_size,
+            view: thread_view,
+            scaler: Scaler::default(),
+            gfx,
             commands: cmd_rx,
         };
         if let Err(e) = capture.run() {
@@ -368,7 +408,7 @@ pub fn start(output: &str, fps: u32, overlay_cursor: bool) -> Result<WaylandHand
         }
     })?;
 
-    Ok(WaylandHandle { conn, pointer, keyboard, output_name, size, commands: cmd_tx })
+    Ok(WaylandHandle { conn, pointer, keyboard, output_name, view, commands: cmd_tx })
 }
 
 // ---------------------------------------------------------------------------
@@ -382,16 +422,38 @@ struct Capture {
     output: WlOutput,
     overlay_cursor: bool,
     interval: Duration,
-    size: Arc<Mutex<(u16, u16)>>,
+    view: Arc<Mutex<View>>,
+    scaler: Scaler,
+    gfx: Gfx,
     commands: std_mpsc::Receiver<Command>,
 }
 
+/// Height of the strips a frame is split into (one RemoteFX tile row).
+const STRIP_HEIGHT: usize = 64;
+
+/// Capture strategy, chosen so that no screen change can ever be missed:
+///
+/// * **Active**: take plain full snapshots (`copy`) at the frame rate. A
+///   snapshot always shows the current screen, however many renders happened
+///   since the last one.
+/// * **Idle**: once a snapshot equals the previous one, immediately ask for the
+///   next *damaged* frame (`copy_with_damage`) so we sleep until something
+///   changes. The request goes out right after the identical snapshot, so there
+///   is no window in which a change could go unnoticed.
+///
+/// (A damage-wait request only reports changes that happen *after* it is sent.
+/// Using it while frames are being skipped loses whatever rendered in between,
+/// which shows up as stale patches on the client.)
 struct Sink {
     tx: tokio_mpsc::Sender<DisplayUpdate>,
-    /// Size last announced to the client.
+    /// Desktop size last announced to the client.
     announced: Option<(u16, u16)>,
-    /// Next frame must be captured immediately and in full (no damage wait).
-    need_full: bool,
+    /// The screen stopped changing: wait for damage instead of polling.
+    idle: bool,
+    /// Last frame sent, to detect when the screen has become static.
+    last: Option<Bytes>,
+    /// Graphics pipeline state, once the client has opened one.
+    gfx: Option<GfxStream>,
 }
 
 impl Capture {
@@ -406,10 +468,20 @@ impl Capture {
                 match self.commands.try_recv() {
                     Ok(Command::Start(tx)) => {
                         tracing::info!("client attached, starting capture");
-                        if self.overlay_cursor {
-                            let _ = tx.blocking_send(DisplayUpdate::HidePointer);
+                        // Pointer mode for this client: hidden (cursor is in the
+                        // video), the captured cursor shape, or the default arrow.
+                        let initial = if self.overlay_cursor {
+                            Some(DisplayUpdate::HidePointer)
+                        } else if let Some(c) = self.state.cursor.as_mut() {
+                            c.dirty = false;
+                            Some(c.update())
+                        } else {
+                            Some(DisplayUpdate::DefaultPointer)
+                        };
+                        if let Some(u) = initial {
+                            let _ = tx.blocking_send(u);
                         }
-                        sink = Some(Sink { tx, announced: None, need_full: true });
+                        sink = Some(Sink { tx, announced: None, idle: false, last: None, gfx: None });
                         next_capture = Instant::now();
                     }
                     Err(std_mpsc::TryRecvError::Empty) => break,
@@ -420,32 +492,48 @@ impl Capture {
                 tracing::info!("client detached, stopping capture");
                 sink = None;
             }
+            // The client asked for another desktop size (window resized).
+            if let Some(s) = sink.as_mut()
+                && let Err(e) = self.sync_desktop_size(s)
+            {
+                tracing::info!("dropping client stream: {e:#}");
+                sink = None;
+            }
 
             // 2. Request a frame when one is due.
             let now = Instant::now();
+            // Only capture once the encoder has room: a frame that waits in a
+            // queue is a stale frame, and queued frames are what make latency grow.
+            // Idle-mode damage waits go out immediately (see `Sink`).
             if let Some(s) = &sink
                 && self.state.frame.is_none()
-                && now >= next_capture
+                && s.tx.capacity() > 0
+                && (s.idle || now >= next_capture)
             {
                 let proxy = self.screencopy.capture_output(i32::from(self.overlay_cursor), &self.output, &qh, ());
                 self.state.frame = Some(Frame {
                     proxy,
                     spec: None,
-                    with_damage: !s.need_full,
+                    with_damage: s.idle,
                     y_invert: false,
                     status: FrameStatus::Pending,
                 });
-                next_capture = now + self.interval;
+                if !s.idle {
+                    next_capture = now + self.interval;
+                }
             }
 
             // 3. Wait for compositor events (bounded so commands stay responsive).
             self.queue.dispatch_pending(&mut self.state)?;
             self.queue.flush()?;
             if let Some(guard) = self.queue.prepare_read() {
-                let timeout = if sink.is_some() && self.state.frame.is_none() {
-                    next_capture.saturating_duration_since(Instant::now()).min(Duration::from_millis(50))
-                } else {
-                    Duration::from_millis(50)
+                let timeout = match &sink {
+                    // Waiting for the encoder to take the last frame: poll often.
+                    Some(s) if s.tx.capacity() == 0 => Duration::from_millis(4),
+                    Some(_) if self.state.frame.is_none() => {
+                        next_capture.saturating_duration_since(Instant::now()).min(Duration::from_millis(50))
+                    }
+                    _ => Duration::from_millis(50),
                 };
                 let fd = guard.connection_fd();
                 let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
@@ -460,6 +548,17 @@ impl Capture {
             }
             self.queue.dispatch_pending(&mut self.state)?;
 
+            // Cursor shape: keep capturing, and forward changes to the client.
+            if let (Some(cursor), Some(shm)) = (self.state.cursor.as_mut(), self.state.shm.as_ref()) {
+                cursor.pump(shm, &qh);
+                if let Some(s) = &sink
+                    && cursor.dirty
+                    && s.tx.try_send(cursor.update()).is_ok()
+                {
+                    cursor.dirty = false;
+                }
+            }
+
             // 4. Handle a finished frame.
             let done = self.state.frame.as_ref().is_some_and(|f| f.status != FrameStatus::Pending);
             if !done {
@@ -472,13 +571,12 @@ impl Capture {
             if frame.status == FrameStatus::Failed {
                 tracing::warn!("screencopy frame failed, retrying in 1s (is the output asleep?)");
                 next_capture = Instant::now() + Duration::from_secs(1);
-                s.need_full = true;
+                s.idle = false;
                 continue;
             }
 
             match self.deliver(s, frame.y_invert) {
-                Ok(true) => s.need_full = false,
-                Ok(false) => {}
+                Ok(()) => {}
                 Err(e) => {
                     tracing::info!("dropping client stream: {e:#}");
                     sink = None;
@@ -487,25 +585,45 @@ impl Capture {
         }
     }
 
-    /// Sends the captured buffer to the RDP encoder. IronRDP diffs it against the
-    /// client's framebuffer, so sending the whole frame is correct and simple.
-    fn deliver(&mut self, sink: &mut Sink, y_invert: bool) -> Result<bool> {
+    /// Tells the client about a new desktop size (output resized, or the client
+    /// asked for another size). IronRDP then renegotiates the session, which
+    /// ends this stream; the client reattaches with a fresh one.
+    fn sync_desktop_size(&self, sink: &mut Sink) -> Result<()> {
+        let desktop = self.view.lock().unwrap().desktop();
+        match sink.announced {
+            // First frame: the session was negotiated at this size already.
+            None => sink.announced = Some(desktop),
+            // The graphics pipeline resizes its own surface (no renegotiation).
+            Some(_) if sink.gfx.is_some() => sink.announced = Some(desktop),
+            Some(a) if a != desktop => {
+                tracing::info!("desktop resized from {}x{} to {}x{}", a.0, a.1, desktop.0, desktop.1);
+                sink.tx.blocking_send(DisplayUpdate::Resize(DesktopSize { width: desktop.0, height: desktop.1 }))?;
+                sink.announced = Some(desktop);
+                sink.last = None;
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Sends the captured buffer to the RDP encoder (IronRDP diffs it against
+    /// the client's framebuffer), or switches to idle mode if nothing changed.
+    fn deliver(&mut self, sink: &mut Sink, y_invert: bool) -> Result<()> {
         let buf = self.state.buffer.as_ref().context("frame ready without buffer")?;
         let spec = buf.spec;
         let format = pixel_format(spec.format).context("unsupported pixel format")?;
         let (w, h) = (u16::try_from(spec.width)?, u16::try_from(spec.height)?);
-        let (Some(width), Some(height)) = (NonZeroU16::new(w), NonZeroU16::new(h)) else {
-            return Ok(false);
-        };
-
-        if sink.announced != Some((w, h)) {
-            if sink.announced.is_some() {
-                tracing::info!("output resized to {w}x{h}");
-                sink.tx.blocking_send(DisplayUpdate::Resize(DesktopSize { width: w, height: h }))?;
-            }
-            sink.announced = Some((w, h));
-            *self.size.lock().unwrap() = (w, h);
+        if w == 0 || h == 0 {
+            return Ok(());
         }
+
+        if self.view.lock().unwrap().output != (w, h) {
+            tracing::info!("output resized to {w}x{h}");
+            self.view.lock().unwrap().output = (w, h);
+            sink.last = None;
+        }
+        self.sync_desktop_size(sink)?;
+        let view = *self.view.lock().unwrap();
 
         let row = usize::from(w) * 4;
         let stride = spec.stride as usize;
@@ -515,16 +633,60 @@ impl Capture {
             data.extend_from_slice(&buf.map[src_y * stride..src_y * stride + row]);
         }
 
-        let update = BitmapUpdate {
-            x: 0,
-            y: 0,
-            width,
-            height,
-            format,
-            data: Bytes::from(data),
-            stride: NonZeroUsize::new(row).unwrap(),
+        if sink.last.as_deref() == Some(data.as_slice()) {
+            if !sink.idle {
+                tracing::trace!("screen static, waiting for damage");
+            }
+            sink.idle = true;
+            return Ok(());
+        }
+        sink.idle = false;
+        let data = Bytes::from(data);
+        sink.last = Some(data.clone());
+
+        // A client smaller than the output gets a scaled-down picture.
+        let (dw, dh) = view.desktop();
+        let data = if view.is_identity() {
+            data
+        } else {
+            Bytes::from(self.scaler.scale(&data, (w, h), (dw, dh), view.placement()))
         };
-        sink.tx.blocking_send(DisplayUpdate::Bitmap(update))?;
-        Ok(true)
+        let (Some(width), Some(_)) = (NonZeroU16::new(dw), NonZeroU16::new(dh)) else {
+            return Ok(());
+        };
+        let (h, row) = (dh, usize::from(dw) * 4);
+
+        match self.gfx.send(&mut sink.gfx, &data, (dw, dh))? {
+            Sent::Done => return Ok(()),
+            // Client still decoding earlier frames: retry with the next snapshot.
+            Sent::Busy => {
+                sink.last = None;
+                return Ok(());
+            }
+            Sent::NoPipeline => {}
+        }
+
+        // Hand the frame over as full-width strips, one RemoteFX tile row
+        // (64 px) high. Each strip is diffed separately, so every update stays
+        // small (≤ width×64×4 bytes before compression) and starts on the
+        // 64-px tile grid. Clients silently drop updates larger than their
+        // reassembly buffer, and IronRDP's own splitting of oversized updates
+        // isn't tile-aligned (it garbles the picture), so we never let it split.
+        let stride = NonZeroUsize::new(row).unwrap();
+        for y in (0..h).step_by(STRIP_HEIGHT) {
+            let strip_h = (h - y).min(STRIP_HEIGHT as u16);
+            let start = usize::from(y) * row;
+            let update = BitmapUpdate {
+                x: 0,
+                y,
+                width,
+                height: NonZeroU16::new(strip_h).unwrap(),
+                format,
+                data: data.slice(start..start + usize::from(strip_h) * row),
+                stride,
+            };
+            sink.tx.blocking_send(DisplayUpdate::Bitmap(update))?;
+        }
+        Ok(())
     }
 }

@@ -1589,6 +1589,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-nscodec"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88d091734422895176446b11884458bd0cdedf6ef9f455300df3f2faac522bd3"
+dependencies = [
+ "ironrdp-graphics",
+]
+
+[[package]]
 name = "ironrdp-pdu"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1643,6 +1652,7 @@ dependencies = [
  "ironrdp-echo",
  "ironrdp-egfx",
  "ironrdp-graphics",
+ "ironrdp-nscodec",
  "ironrdp-pdu",
  "ironrdp-rdpsnd",
  "ironrdp-svc",
@@ -1983,7 +1993,14 @@ dependencies = [
  "async-trait",
  "bytes",
  "clap",
+ "ironrdp-displaycontrol",
+ "ironrdp-dvc",
+ "ironrdp-egfx",
+ "ironrdp-graphics",
+ "ironrdp-pdu",
  "ironrdp-server",
+ "ironrdp-svc",
+ "libc",
  "memmap2",
  "rcgen",
  "rpassword",
@@ -1996,6 +2013,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "xkbcommon",
