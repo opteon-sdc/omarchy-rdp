@@ -40,6 +40,8 @@ pub struct Config {
     pub h264: bool,
     /// H.264 target bitrate in kbit/s.
     pub h264_bitrate: u32,
+    /// Share the clipboard (text and images) with the client.
+    pub clipboard: bool,
     pub keyboard: KeyboardConfig,
 }
 
@@ -62,6 +64,7 @@ impl Default for Config {
             overlay_cursor: false,
             h264: true,
             h264_bitrate: 8000,
+            clipboard: true,
             keyboard: KeyboardConfig::default(),
         }
     }

@@ -325,6 +325,12 @@ impl RdpServerInputHandler for Input {
             KeyboardEvent::UnicodePressed(ch) => inner.keyboard.type_unicode(t, u32::from(ch)),
             KeyboardEvent::UnicodeReleased(_) => {}
             KeyboardEvent::Synchronize(flags) => {
+                // Sent when the client (re)gains focus: per MS-RDPBCGR it resets
+                // every key to up, and the client then re-sends the ones still
+                // held. Without this, a key down when focus left (Cmd/Super
+                // while Cmd-Tabbing away on a Mac) stays stuck and turns every
+                // later key into a Super shortcut.
+                inner.keyboard.release_all(t);
                 let bits = flags.bits();
                 inner.keyboard.sync_locks(bits & 0x4 != 0, bits & 0x2 != 0);
             }

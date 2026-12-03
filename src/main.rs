@@ -1,5 +1,7 @@
 //! omarchy-rdp: an RDP server for Omarchy (Hyprland), built on IronRDP.
 
+mod clipboard;
+mod clipconv;
 mod config;
 mod cursor;
 mod display;
@@ -152,6 +154,18 @@ fn serve() -> Result<()> {
     tracing::info!("listening on {addr} (NLA required, user {:?})", creds.username);
     tracing::info!("certificate SHA-256 {}", identity.fingerprint);
 
+    let clipboard = if cfg.clipboard {
+        match clipboard::Clipboard::start() {
+            Ok(c) => Some(Box::new(c) as Box<dyn ironrdp_server::CliprdrServerFactory>),
+            Err(e) => {
+                tracing::warn!("clipboard sharing unavailable: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let mut server = RdpServer::builder()
         .with_addr(addr)
         .with_hybrid(identity.acceptor, identity.pub_key)
@@ -159,6 +173,7 @@ fn serve() -> Result<()> {
         .with_display_handler(display)
         .with_bitmap_codecs(bitmap_codecs()?)
         .with_gfx_factory(Some(Box::new(gfx)))
+        .with_cliprdr_factory(clipboard)
         .build();
     server.set_credentials(Some(Credentials {
         username: creds.username,
