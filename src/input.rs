@@ -124,6 +124,8 @@ struct Keyboard {
     reverse: HashMap<u32, (u32, xkb::ModMask)>,
     caps_idx: xkb::ModIndex,
     num_idx: xkb::ModIndex,
+    /// Super, Ctrl and Alt: modifiers that make a key press a shortcut.
+    shortcut_mods: u32,
 }
 
 impl Keyboard {
@@ -166,7 +168,20 @@ impl Keyboard {
 
         let caps_idx = keymap.mod_get_index(xkb::MOD_NAME_CAPS);
         let num_idx = keymap.mod_get_index(xkb::MOD_NAME_NUM);
-        Ok(Self { proxy, state: XkbState(xkb::State::new(&keymap)), pressed: HashSet::new(), reverse, caps_idx, num_idx })
+        let shortcut_mods = [xkb::MOD_NAME_LOGO, xkb::MOD_NAME_CTRL, xkb::MOD_NAME_ALT]
+            .into_iter()
+            .map(|name| keymap.mod_get_index(name))
+            .filter(|&i| i != xkb::MOD_INVALID)
+            .fold(0, |m, i| m | (1 << i));
+        Ok(Self {
+            proxy,
+            state: XkbState(xkb::State::new(&keymap)),
+            pressed: HashSet::new(),
+            reverse,
+            caps_idx,
+            num_idx,
+            shortcut_mods,
+        })
     }
 
     fn send_modifiers(&self) {
@@ -224,7 +239,12 @@ impl Keyboard {
         let latched = self.state.serialize_mods(xkb::STATE_MODS_LATCHED);
         let locked = self.state.serialize_mods(xkb::STATE_MODS_LOCKED);
         let group = self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
-        self.proxy.modifiers(mask, 0, locked & !mask, group);
+        // The character already accounts for Shift and the level modifiers, so
+        // use exactly the ones the key needs for those; but keep held Super,
+        // Ctrl and Alt, so Super+letter shortcuts still work from clients that
+        // send letters as characters.
+        let held = depressed & self.shortcut_mods;
+        self.proxy.modifiers(held | mask, 0, locked & !mask, group);
         self.proxy.key(time, evdev, 1);
         self.proxy.key(time, evdev, 0);
         self.proxy.modifiers(depressed, latched, locked, group);
@@ -317,14 +337,19 @@ impl RdpServerInputHandler for Input {
         match event {
             KeyboardEvent::Pressed { code, extended } | KeyboardEvent::Released { code, extended } => {
                 let down = matches!(event, KeyboardEvent::Pressed { .. });
+                tracing::debug!("key {code:#04x} extended={extended} down={down}");
                 match scancode_to_evdev(code, extended) {
                     Some(evdev) => inner.keyboard.key(t, evdev, down),
                     None => tracing::debug!("unmapped scancode {code:#04x} (extended={extended})"),
                 }
             }
-            KeyboardEvent::UnicodePressed(ch) => inner.keyboard.type_unicode(t, u32::from(ch)),
+            KeyboardEvent::UnicodePressed(ch) => {
+                tracing::debug!("unicode key U+{ch:04X}");
+                inner.keyboard.type_unicode(t, u32::from(ch));
+            }
             KeyboardEvent::UnicodeReleased(_) => {}
             KeyboardEvent::Synchronize(flags) => {
+                tracing::debug!("keyboard sync {flags:?}");
                 // Sent when the client (re)gains focus: per MS-RDPBCGR it resets
                 // every key to up, and the client then re-sends the ones still
                 // held. Without this, a key down when focus left (Cmd/Super

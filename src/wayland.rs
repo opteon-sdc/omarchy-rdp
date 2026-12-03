@@ -322,7 +322,7 @@ fn connect() -> Result<Session> {
 }
 
 /// Treats EAGAIN from the Wayland socket as "nothing to do right now".
-fn would_block_ok(r: Result<(), WaylandError>) -> Result<(), WaylandError> {
+pub(crate) fn would_block_ok(r: Result<(), WaylandError>) -> Result<(), WaylandError> {
     match r {
         Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
             tracing::debug!("wayland socket busy, retrying");

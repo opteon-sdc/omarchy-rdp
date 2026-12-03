@@ -468,7 +468,7 @@ impl Worker {
     fn run(&mut self) -> Result<()> {
         loop {
             self.queue.dispatch_pending(&mut self.state)?;
-            self.queue.flush()?;
+            crate::wayland::would_block_ok(self.queue.flush())?;
             if let Some(guard) = self.queue.prepare_read() {
                 let wl = guard.connection_fd();
                 let mut fds = [PollFd::new(&wl, PollFlags::IN), PollFd::new(&*self.efd, PollFlags::IN)];
@@ -479,7 +479,7 @@ impl Worker {
                 }
                 let (wl_ready, wake) = (fds[0].revents(), fds[1].revents());
                 if wl_ready.contains(PollFlags::IN) {
-                    guard.read()?;
+                    crate::wayland::would_block_ok(guard.read().map(drop))?;
                 } else {
                     drop(guard);
                 }
