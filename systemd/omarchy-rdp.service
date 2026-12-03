@@ -1,0 +1,18 @@
+[Unit]
+Description=Omarchy remote desktop (RDP) server
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=@BINDIR@/omarchy-rdp serve
+Restart=on-failure
+RestartSec=3
+# The server needs the Wayland socket and its own config dir, nothing else.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.config/omarchy-rdp %t
+
+[Install]
+WantedBy=graphical-session.target
