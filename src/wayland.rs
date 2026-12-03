@@ -24,6 +24,7 @@ use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::{self, WlShmPool};
 use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::backend::WaylandError;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::image_capture_source::v1::client::{
     ext_image_capture_source_v1::ExtImageCaptureSourceV1,
@@ -320,6 +321,17 @@ fn connect() -> Result<Session> {
     Ok(Session { conn, queue, state, globals })
 }
 
+/// Treats EAGAIN from the Wayland socket as "nothing to do right now".
+fn would_block_ok(r: Result<(), WaylandError>) -> Result<(), WaylandError> {
+    match r {
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            tracing::debug!("wayland socket busy, retrying");
+            Ok(())
+        }
+        r => r,
+    }
+}
+
 pub fn list_outputs() -> Result<Vec<OutputInfo>> {
     let session = connect()?;
     Ok(session
@@ -532,7 +544,8 @@ impl Capture {
 
             // 3. Wait for compositor events (bounded so commands stay responsive).
             self.queue.dispatch_pending(&mut self.state)?;
-            self.queue.flush()?;
+            // A full socket (the compositor is busy) only means: send the rest later.
+            would_block_ok(self.queue.flush())?;
             if let Some(guard) = self.queue.prepare_read() {
                 let timeout = match &sink {
                     // Waiting for the encoder to take the last frame: poll often.
@@ -547,7 +560,7 @@ impl Capture {
                 let ts = rustix::event::Timespec::try_from(timeout)?;
                 match rustix::event::poll(&mut fds, Some(&ts)) {
                     Ok(n) if n > 0 => {
-                        guard.read()?;
+                        would_block_ok(guard.read().map(drop))?;
                     }
                     Ok(_) | Err(rustix::io::Errno::INTR) => drop(guard),
                     Err(e) => bail!("poll: {e}"),

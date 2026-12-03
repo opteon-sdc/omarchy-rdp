@@ -1,5 +1,7 @@
 //! omarchy-rdp: an RDP server for Omarchy (Hyprland), built on IronRDP.
 
+mod adpcm;
+mod audio;
 mod clipboard;
 mod clipconv;
 mod config;
@@ -166,6 +168,11 @@ fn serve() -> Result<()> {
         None
     };
 
+    let audio = cfg.audio.then(|| {
+        audio::Audio::new(audio::AudioConfig { play_locally: cfg.audio_play_locally, lossless: cfg.audio_lossless })
+    });
+    let stop_audio = audio.as_ref().map(|a| a.shutdown_handle());
+
     let mut server = RdpServer::builder()
         .with_addr(addr)
         .with_hybrid(identity.acceptor, identity.pub_key)
@@ -174,6 +181,7 @@ fn serve() -> Result<()> {
         .with_bitmap_codecs(bitmap_codecs()?)
         .with_gfx_factory(Some(Box::new(gfx)))
         .with_cliprdr_factory(clipboard)
+        .with_sound_factory(audio.map(|a| Box::new(a) as Box<dyn ironrdp_server::SoundServerFactory>))
         .build();
     server.set_credentials(Some(Credentials {
         username: creds.username,
@@ -182,30 +190,39 @@ fn serve() -> Result<()> {
     }));
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    rt.block_on(async move {
-        // Our own accept loop (instead of RdpServer::run) so each socket can be
-        // tuned for low latency before IronRDP takes it over.
-        let socket = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
-        socket.set_reuseaddr(true)?;
-        socket.bind(addr).with_context(|| format!("binding {addr}"))?;
-        let listener = socket.listen(8)?;
-
-        loop {
-            let (stream, peer) = tokio::select! {
-                r = listener.accept() => r?,
-                _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("shutting down");
-                    return Ok(());
-                }
-            };
-            if let Err(e) = net::tune_for_latency(&stream) {
-                tracing::warn!("could not tune socket for {peer}: {e:#}");
-            }
-            tracing::info!("connection from {peer}");
-            match server.run_connection(stream).await {
-                Ok(()) => tracing::info!("{peer} disconnected"),
-                Err(e) => tracing::warn!("{peer}: connection ended: {e:#}"),
-            }
+    let result = rt.block_on(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = accept_loop(&mut server, addr) => r,
+            _ = tokio::signal::ctrl_c() => Ok(()),
+            _ = term.recv() => Ok(()),
         }
-    })
+    });
+    tracing::info!("shutting down");
+    // Give the default audio output back even if a client is still connected.
+    if let Some(stop) = stop_audio {
+        stop();
+    }
+    result
+}
+
+async fn accept_loop(server: &mut RdpServer, addr: SocketAddr) -> Result<()> {
+    // Our own accept loop (instead of RdpServer::run) so each socket can be
+    // tuned for low latency before IronRDP takes it over.
+    let socket = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr).with_context(|| format!("binding {addr}"))?;
+    let listener = socket.listen(8)?;
+
+    loop {
+        let (stream, peer) = listener.accept().await?;
+        if let Err(e) = net::tune_for_latency(&stream) {
+            tracing::warn!("could not tune socket for {peer}: {e:#}");
+        }
+        tracing::info!("connection from {peer}");
+        match server.run_connection(stream).await {
+            Ok(()) => tracing::info!("{peer} disconnected"),
+            Err(e) => tracing::warn!("{peer}: connection ended: {e:#}"),
+        }
+    }
 }

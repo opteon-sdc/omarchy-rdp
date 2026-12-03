@@ -67,6 +67,9 @@ overlay_cursor = false     # true = draw the real cursor into the video (shows i
 h264 = true                # H.264 for large changes, for clients that support it (much less bandwidth)
 h264_bitrate = 8000        # H.264 target bitrate, kbit/s
 clipboard = true           # share the clipboard (text and images) with the client
+audio = true               # play desktop sound on the client
+audio_play_locally = false # true = keep playing on this machine's speakers too
+audio_lossless = false     # true = uncompressed audio (~1.5 Mbit/s instead of ~400 kbit/s)
 
 [keyboard]                 # empty = use Hyprland's input:kb_layout / kb_variant / kb_options
 layout = ""
@@ -94,6 +97,7 @@ Working and tested locally:
 - Clients with a smaller desktop than the shared monitor (for example the macOS Windows App, which always uses its window size) get the picture scaled down to fit, with black bars if the aspect ratio differs. Mouse positions are mapped back. Clients the same size or larger get it 1:1.
 - Mouse (absolute, relative, wheel, side buttons) and keyboard input.
 - Clipboard, both ways: text (Unicode, line endings converted) and images (PNG, or bitmaps for clients that only take those). It goes through the Wayland clipboard directly (`ext-data-control`) and never sends keystrokes, so Omarchy's Super+C / Super+V work as usual: copy on the Mac, Super+V on the desktop, and the other way round. Data only moves when something is pasted.
+- Audio: while a client is connected, a "Remote desktop" output appears in PipeWire and becomes the default, so sound plays on the client instead of this machine's speakers (as with Windows' own RDP). Your previous default output comes back when the client disconnects. Sound is sent as IMA ADPCM (about 400 kbit/s), or as PCM to clients without it. Nothing is sent during silence. Uses `pw-record`, which comes with PipeWire.
 - Stuck keys: all keys are released when a client disconnects, and when it regains focus (so a Cmd/Super held while switching away on the Mac can't stay down and turn later keys into Super shortcuts).
 
 Tested with FreeRDP and IronRDP clients on Linux and with the Microsoft Windows App on macOS. Not yet tested with `mstsc` on Windows.
@@ -104,7 +108,7 @@ Known limitations / roadmap:
 - **Cursor shape:** the client draws its own cursor, so it moves with no lag, but it is always the default arrow. Shape capture via `ext-image-copy-capture` is already implemented and switches on automatically. On Hyprland 0.56, though, the copied cursor images are blank, so the server detects this and falls back to the arrow. `overlay_cursor = true` shows the real shape inside the video instead, at the cost of one network round-trip of lag.
 - **Middle click and horizontal wheel** from Windows-style clients are not passed through yet. `ironrdp-server` 0.13 drops them; this needs a small upstream fix.
 - **H.264 encoding is in software** (about 30 ms for a full-screen change at 1470×923 without `nasm`, faster with it). Hardware encoding (NVENC / VA-API) and AVC444 (full-colour text in the video) are possible next steps.
-- Copying files through the clipboard, audio (PipeWire → RDPSND), a settings app, and an Arch package.
+- Copying files through the clipboard, microphone input, a settings app, and an Arch package.
 
 ## Development
 
@@ -119,6 +123,7 @@ Code map:
 - `src/input.rs`: maps RDP scancodes to evdev codes, plus the XKB keymap and modifier state.
 - `src/gfx.rs`: the graphics pipeline (EGFX) output: codec choice per frame, lossless refinement.
 - `src/h264.rs`: the H.264 encoder.
+- `src/audio.rs`, `src/adpcm.rs`: sound capture and encoding.
 - `src/clipboard.rs`, `src/clipconv.rs`: clipboard sharing and its format conversions.
 - `src/display.rs`: feeds captured frames to IronRDP, and tracks the client's desktop size.
 - `src/view.rs`, `src/scale.rs`: fitting the monitor into a smaller client desktop.

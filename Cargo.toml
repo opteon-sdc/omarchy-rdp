@@ -17,6 +17,7 @@ ironrdp-dvc = "0.8"
 ironrdp-egfx = "0.3"
 ironrdp-graphics = "0.9"
 ironrdp-pdu = "0.9"
+ironrdp-rdpsnd = "0.9"
 ironrdp-server = { version = "0.13", features = ["helper", "egfx", "nscodec"] }
 ironrdp-svc = "0.8"
 libc = "0.2.191"

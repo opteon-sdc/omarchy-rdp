@@ -42,6 +42,12 @@ pub struct Config {
     pub h264_bitrate: u32,
     /// Share the clipboard (text and images) with the client.
     pub clipboard: bool,
+    /// Play desktop sound on the client.
+    pub audio: bool,
+    /// Also keep playing it on this machine's speakers while a client is connected.
+    pub audio_play_locally: bool,
+    /// Send uncompressed audio (about 1.5 Mbit/s) instead of IMA ADPCM (about 400 kbit/s).
+    pub audio_lossless: bool,
     pub keyboard: KeyboardConfig,
 }
 
@@ -65,6 +71,9 @@ impl Default for Config {
             h264: true,
             h264_bitrate: 8000,
             clipboard: true,
+            audio: true,
+            audio_play_locally: false,
+            audio_lossless: false,
             keyboard: KeyboardConfig::default(),
         }
     }
