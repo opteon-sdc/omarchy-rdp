@@ -30,6 +30,7 @@ impl RdpServerDisplay for Display {
     async fn request_initial_size(&mut self, client: DesktopSize) -> DesktopSize {
         let mut view = self.view.lock().unwrap();
         view.client = Some((client.width, client.height));
+        crate::status::client_size(client.width, client.height);
         let (width, height) = view.desktop();
         if !view.is_identity() {
             let (ow, oh) = view.output;
@@ -54,6 +55,7 @@ impl RdpServerDisplay for Display {
         };
         tracing::debug!("client requested a {w}x{h} desktop");
         self.view.lock().unwrap().client = Some((w, h));
+        crate::status::client_size(w, h);
     }
 
     async fn updates(&mut self) -> Result<Box<dyn RdpServerDisplayUpdates>> {
@@ -61,6 +63,8 @@ impl RdpServerDisplay for Display {
         // new frame once the encoder (which blocks on the socket) took the last.
         let (tx, rx) = mpsc::channel(1);
         self.commands.send(Command::Start(tx)).map_err(|_| anyhow!("capture thread is gone"))?;
+        // Only a logged-in client gets this far.
+        crate::status::activated();
         Ok(Box::new(Updates { rx, input: self.input.clone(), view: self.view.clone() }))
     }
 }

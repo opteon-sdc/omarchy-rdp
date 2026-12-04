@@ -26,6 +26,8 @@ systemctl --user enable --now omarchy-rdp
 omarchy-rdp info                  # shows the address and the certificate fingerprint
 ```
 
+`install.sh` also adds a **Remote desktop** widget to the Omarchy bar (skip it with `NO_BAR_WIDGET=1 ./install.sh`). From there you can turn the server on and off, set it to start with the desktop, see who is connected (and disconnect them), copy the address and certificate fingerprint, change the password, and change the settings below. A notification appears when a client logs in or leaves. Settings changed while nobody is connected restart the server by themselves; during a session the panel asks first. For keybindings: `omarchy-shell rdp toggle` (panel), `omarchy-shell rdp togglePower` (server).
+
 The service starts with your Hyprland session (`graphical-session.target`). You need to be logged in, because it shares the running desktop, not a login screen.
 
 Omarchy enables `ufw`, so allow the port on the interface you'll connect through. For example, Tailscale only:
@@ -56,7 +58,7 @@ If you really must port-forward, change `port`, keep NLA on (it can't be turned 
 
 ## Configuration
 
-`~/.config/omarchy-rdp/config.toml` is created on first run:
+`~/.config/omarchy-rdp/config.toml` is created on first run. Edit it, use the bar widget, or `omarchy-rdp config <key> <value>` (for example `omarchy-rdp config audio false`); `omarchy-rdp status` prints the server's state as JSON.
 
 ```toml
 port = 3389
@@ -108,7 +110,7 @@ Known limitations / roadmap:
 - **Cursor shape:** the client draws its own cursor, so it moves with no lag, but it is always the default arrow. Shape capture via `ext-image-copy-capture` is already implemented and switches on automatically. On Hyprland 0.56, though, the copied cursor images are blank, so the server detects this and falls back to the arrow. `overlay_cursor = true` shows the real shape inside the video instead, at the cost of one network round-trip of lag.
 - **Middle click and horizontal wheel** from Windows-style clients are not passed through yet. `ironrdp-server` 0.13 drops them; this needs a small upstream fix.
 - **H.264 encoding is in software** (about 30 ms for a full-screen change at 1470×923 without `nasm`, faster with it). Hardware encoding (NVENC / VA-API) and AVC444 (full-colour text in the video) are possible next steps.
-- Copying files through the clipboard, microphone input, a settings app, and an Arch package.
+- Copying files through the clipboard, microphone input, and an Arch package.
 
 ## Development
 
@@ -128,6 +130,8 @@ Code map:
 - `src/display.rs`: feeds captured frames to IronRDP, and tracks the client's desktop size.
 - `src/view.rs`, `src/scale.rs`: fitting the monitor into a smaller client desktop.
 - `src/tls.rs`, `src/config.rs`: certificate, config and credentials.
+- `src/status.rs`: live state for `omarchy-rdp status` (connected client, running config).
+- `shell-plugin/`: the Omarchy bar widget (Quickshell/QML), installed to `~/.config/omarchy/plugins/`.
 
 ## License
 

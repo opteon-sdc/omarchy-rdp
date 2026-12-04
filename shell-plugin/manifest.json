@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.opteon-sdc.omarchy-rdp",
+  "name": "Remote desktop",
+  "version": "0.1.0",
+  "author": "opteon-sdc",
+  "license": "MIT",
+  "description": "Status and settings for the omarchy-rdp remote desktop server: turn it on and off, see who is connected, copy the address and certificate fingerprint, and change what is shared.",
+  "keywords": ["rdp", "remote-desktop", "omarchy-rdp", "tailscale"],
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Remote desktop",
+    "description": "Turn the RDP server on and off, see connected clients and change its settings.",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "notify": true,
+      "autoApply": true,
+      "hideWhenStopped": false,
+      "refresh": 5,
+      "defaultTab": "connection",
+      "panelWidth": 420,
+      "cliPath": ""
+    },
+    "schema": [
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Notifications",
+        "description": "Notify when a client logs in or disconnects.",
+        "defaultValue": true
+      },
+      {
+        "key": "autoApply",
+        "type": "boolean",
+        "label": "Apply settings right away",
+        "description": "Restart the server after a settings change while nobody is connected.",
+        "defaultValue": true
+      },
+      {
+        "key": "hideWhenStopped",
+        "type": "boolean",
+        "label": "Hide while off",
+        "description": "Only show the icon while the server runs. Open the panel with omarchy-shell rdp toggle.",
+        "defaultValue": false
+      },
+      {
+        "key": "refresh",
+        "type": "integer",
+        "label": "Refresh (seconds)",
+        "description": "How often to check the server while the panel is closed.",
+        "min": 3,
+        "max": 120,
+        "step": 1,
+        "defaultValue": 5
+      },
+      {
+        "key": "defaultTab",
+        "type": "enum",
+        "label": "Default tab",
+        "options": ["connection", "settings"],
+        "defaultValue": "connection"
+      },
+      {
+        "key": "panelWidth",
+        "type": "integer",
+        "label": "Panel width",
+        "min": 340,
+        "max": 800,
+        "step": 20,
+        "defaultValue": 420
+      },
+      {
+        "key": "cliPath",
+        "type": "path",
+        "label": "Path to omarchy-rdp",
+        "description": "Leave empty for ~/.local/bin/omarchy-rdp.",
+        "defaultValue": ""
+      }
+    ],
+    "aliases": ["rdp", "remote", "remote desktop", "bureaublad op afstand"]
+  }
+}

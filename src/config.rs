@@ -18,7 +18,7 @@ pub fn config_dir() -> PathBuf {
     base.join("omarchy-rdp")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// TCP port to listen on.
@@ -51,7 +51,7 @@ pub struct Config {
     pub keyboard: KeyboardConfig,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeyboardConfig {
     /// XKB layout, e.g. "us" or "us,de". Empty = read from Hyprland's input:kb_layout.
@@ -95,6 +95,53 @@ impl Config {
             }
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// Changes one setting by its name in config.toml (`keyboard.layout` for
+    /// the keyboard table), checking the value the same way the server would.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        fn boolean(v: &str) -> Result<bool> {
+            match v {
+                "true" | "on" | "yes" | "1" => Ok(true),
+                "false" | "off" | "no" | "0" => Ok(false),
+                _ => bail!("expected true or false, got {v:?}"),
+            }
+        }
+        fn number<T: std::str::FromStr + PartialOrd + std::fmt::Display>(v: &str, lo: T, hi: T) -> Result<T> {
+            match v.parse::<T>() {
+                Ok(n) if n >= lo && n <= hi => Ok(n),
+                _ => bail!("expected a number from {lo} to {hi}, got {v:?}"),
+            }
+        }
+        fn text(v: &str) -> Result<String> {
+            if v.len() > 128 || v.chars().any(|c| c.is_control()) {
+                bail!("value too long or contains control characters");
+            }
+            Ok(v.to_owned())
+        }
+        match key {
+            "port" => self.port = number(value, 1, 65535)?,
+            "bind_address" => {
+                value
+                    .parse::<std::net::IpAddr>()
+                    .with_context(|| format!("{value:?} is not an IP address"))?;
+                self.bind_address = value.to_owned();
+            }
+            "output" => self.output = text(value)?,
+            "fps" => self.fps = number(value, 1, 120)?,
+            "overlay_cursor" => self.overlay_cursor = boolean(value)?,
+            "h264" => self.h264 = boolean(value)?,
+            "h264_bitrate" => self.h264_bitrate = number(value, 250, 100_000)?,
+            "clipboard" => self.clipboard = boolean(value)?,
+            "audio" => self.audio = boolean(value)?,
+            "audio_play_locally" => self.audio_play_locally = boolean(value)?,
+            "audio_lossless" => self.audio_lossless = boolean(value)?,
+            "keyboard.layout" => self.keyboard.layout = text(value)?,
+            "keyboard.variant" => self.keyboard.variant = text(value)?,
+            "keyboard.options" => self.keyboard.options = text(value)?,
+            _ => bail!("unknown setting {key:?}"),
+        }
+        Ok(())
     }
 
     pub fn save(&self) -> Result<()> {

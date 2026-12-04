@@ -12,6 +12,7 @@ mod h264;
 mod net;
 mod input;
 mod scale;
+mod status;
 mod tls;
 mod view;
 mod wayland;
@@ -46,9 +47,22 @@ enum Cmd {
         user: Option<String>,
     },
     /// List monitors that can be shared.
-    Outputs,
+    Outputs {
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show connection details: address, user and certificate fingerprint.
     Info,
+    /// Print the server's state as JSON: service, connected client, config, addresses.
+    Status,
+    /// Change a setting in config.toml, e.g. `omarchy-rdp config audio false`.
+    Config {
+        /// Setting name as in config.toml (`keyboard.layout` for the keyboard table).
+        key: String,
+        /// New value.
+        value: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -71,13 +85,28 @@ fn main() -> Result<()> {
     match command {
         Cmd::Serve => serve(),
         Cmd::SetPassword { user } => set_password(user),
-        Cmd::Outputs => {
-            for o in wayland::list_outputs()? {
+        Cmd::Outputs { json } => {
+            let outputs = wayland::list_outputs()?;
+            if json {
+                let list: Vec<_> = outputs
+                    .iter()
+                    .map(|o| serde_json::json!({"name": o.name, "description": o.description, "width": o.width, "height": o.height}))
+                    .collect();
+                println!("{}", serde_json::Value::Array(list));
+                return Ok(());
+            }
+            for o in outputs {
                 println!("{:<12} {}x{}  {}", o.name, o.width, o.height, o.description);
             }
             Ok(())
         }
         Cmd::Info => info(),
+        Cmd::Status => status::print_status(),
+        Cmd::Config { key, value } => {
+            let mut cfg = Config::load()?;
+            cfg.set(&key, &value)?;
+            cfg.save()
+        }
     }
 }
 
@@ -190,6 +219,7 @@ fn serve() -> Result<()> {
     }));
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    status::started(&cfg, &wl.output_name);
     let result = rt.block_on(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         tokio::select! {
@@ -199,6 +229,7 @@ fn serve() -> Result<()> {
         }
     });
     tracing::info!("shutting down");
+    status::stopped();
     // Give the default audio output back even if a client is still connected.
     if let Some(stop) = stop_audio {
         stop();
@@ -220,9 +251,11 @@ async fn accept_loop(server: &mut RdpServer, addr: SocketAddr) -> Result<()> {
             tracing::warn!("could not tune socket for {peer}: {e:#}");
         }
         tracing::info!("connection from {peer}");
+        status::connecting(&peer.to_string());
         match server.run_connection(stream).await {
             Ok(()) => tracing::info!("{peer} disconnected"),
             Err(e) => tracing::warn!("{peer}: connection ended: {e:#}"),
         }
+        status::disconnected();
     }
 }
